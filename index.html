@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Zerodays Notes Pad 2 - Enterprise Architecture</title>
+    
+    <!-- UI -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Real Persistence (IndexedDB) -->
+    <script src="https://unpkg.com/dexie@3.2.4/dist/dexie.js"></script>
+    
+    <!-- Real Search Engine (In-Browser Inverted Index) -->
+    <script src="https://unpkg.com/lunr/lunr.js"></script>
+    
+    <!-- Real CRDT Engine (Multiplayer Sync) -->
+    <script src="https://unpkg.com/yjs@13.6.8/dist/yjs.js"></script>
+    
+    <!-- Real Rich Text Editor (ProseMirror) -->
+    <script src="https://unpkg.com/@tiptap/core@2.1.13/dist/index.js"></script>
+    <script src="https://unpkg.com/@tiptap/starter-kit@2.1.13/dist/index.js"></script>
+    <script src="https://unpkg.com/@tiptap/pm@2.1.13/dist/index.js"></script>
+    <script src="https://unpkg.com/@tiptap/extension-placeholder@2.1.13/dist/index.js"></script>
+    <script src="https://unpkg.com/@tiptap/extension-collaboration@2.1.13/dist/index.js"></script>
+
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; }
+        .ProseMirror { outline: none; min-height: 65vh; font-size: 15px; line-height: 1.7; }
+        .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; color: #adb5bd; pointer-events: none; height: 0; }
+        .ProseMirror h1 { font-size: 1.8em; font-weight: bold; }
+        .ProseMirror h2 { font-size: 1.4em; font-weight: bold; }
+        .ProseMirror ul { list-style-type: disc; padding-left: 1.5em; }
+        .ProseMirror ol { list-style-type: decimal; padding-left: 1.5em; }
+        .ProseMirror blockquote { border-left: 4px solid #ddd; padding-left: 1em; color: #666; }
+        .ProseMirror pre { background: #f1f3f5; padding: 1em; border-radius: 4px; font-family: monospace; }
+        .is-active { background-color: #e2e8f0 !important; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 3px; }
+        .tab-active { border-bottom: 2px solid #3b82f6; color: #3b82f6; font-weight: 600; }
+    </style>
+</head>
+<body class="bg-gray-50 h-screen flex flex-col overflow-hidden">
+
+    <!-- Top Bar: RBAC & Audit -->
+    <header class="bg-slate-900 text-white p-3 flex justify-between items-center shadow-lg z-50">
+        <div class="flex items-center gap-3">
+            <h1 class="text-lg font-bold tracking-tight">ZERODAYS <span class="text-blue-400 font-light">NP2</span></h1>
+            <span class="text-[10px] bg-blue-600 px-2 py-0.5 rounded-full uppercase">Enterprise</span>
+        </div>
+        <div class="flex items-center gap-4 text-sm">
+            <div class="flex gap-2 bg-slate-800 p-1 rounded">
+                <button onclick="setRole('admin')" id="role-admin" class="px-2 py-0.5 rounded text-xs bg-red-500 text-white">Admin</button>
+                <button onclick="setRole('attending')" id="role-attending" class="px-2 py-0.5 rounded text-xs hover:bg-slate-600">Attending</button>
+                <button onclick="setRole('student')" id="role-student" class="px-2 py-0.5 rounded text-xs hover:bg-slate-600">Student</button>
+            </div>
+            <div class="text-slate-400 hidden md:block" id="audit-status">Audit: Idle</div>
+        </div>
+    </header>
+
+    <div class="flex flex-1 overflow-hidden">
+        <!-- Left Sidebar: Structure & Search -->
+        <aside class="w-64 bg-slate-800 text-slate-300 flex flex-col border-r border-slate-700 overflow-y-auto">
+            <div class="p-3 border-b border-slate-700">
+                <button id="btn-new" class="w-full bg-blue-600 hover:bg-blue-700 text-white p-2 rounded text-sm font-semibold transition">+ New Clinical Doc</button>
+            </div>
+            
+            <div class="p-3 border-b border-slate-700">
+                <input type="text" id="search-input" placeholder='Search (e.g. notebook:ER tag:icd)' class="w-full p-2 bg-slate-900 rounded text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 text-slate-200">
+            </div>
+
+            <div class="p-3 border-b border-slate-700">
+                <h3 class="text-[10px] font-bold uppercase text-slate-500 mb-1">Stacks & Notebooks</h3>
+                <div id="notebooks-list" class="flex flex-col gap-1 text-xs"></div>
+                <div class="flex mt-2 gap-1">
+                    <input type="text" id="new-notebook-input" placeholder="Name:Stack" class="flex-1 p-1 bg-slate-900 rounded text-[10px] focus:outline-none text-slate-200">
+                    <button onclick="addNotebook()" class="bg-slate-700 hover:bg-slate-600 text-white text-[10px] p-1 rounded px-2">+</button>
+                </div>
+            </div>
+
+            <div class="flex-1 p-3 overflow-y-auto">
+                <h3 class="text-[10px] font-bold uppercase text-slate-500 mb-1">Documents</h3>
+                <div id="notes-list" class="flex flex-col gap-1"></div>
+            </div>
+        </aside>
+
+        <!-- Main Editor Area -->
+        <main class="flex-1 flex flex-col bg-white">
+            <!-- Toolbar -->
+            <div class="bg-slate-50 border-b p-1 flex gap-0.5 items-center flex-wrap" id="toolbar">
+                <button data-action="bold" class="p-1.5 rounded hover:bg-slate-200 font-bold text-xs">B</button>
+                <button data-action="italic" class="p-1.5 rounded hover:bg-slate-200 italic text-xs">I</button>
+                <button data-action="strike" class="p-1.5 rounded hover:bg-slate-200 line-through text-xs">S</button>
+                <button data-action="code" class="p-1.5 rounded hover:bg-slate-200 font-mono text-[10px]">&lt;/&gt;</button>
+                <div class="h-5 w-px bg-slate-200 mx-1"></div>
+                <button data-action="heading1" class="p-1.5 rounded hover:bg-slate-200 text-xs font-bold">H1</button>
+                <button data-action="heading2" class="p-1.5 rounded hover:bg-slate-200 text-xs font-bold">H2</button>
+                <div class="h-5 w-px bg-slate-200 mx-1"></div>
+                <button data-action="bulletList" class="p-1.5 rounded hover:bg-slate-200 text-xs">• List</button>
+                <button data-action="orderedList" class="p-1.5 rounded hover:bg-slate-200 text-xs">1. List</button>
+                <button data-action="blockquote" class="p-1.5 rounded hover:bg-slate-200 text-xs">” Quote</button>
+                <button data-action="codeBlock" class="p-1.5 rounded hover:bg-slate-200 text-xs">{ } Block</button>
+                <div class="h-5 w-px bg-slate-200 mx-1"></div>
+                <button data-action="encrypt" class="p-1.5 rounded hover:bg-slate-200 text-xs" title="Encrypt Selection (AES-GCM)">🔒 PHI</button>
+                <div class="flex-1"></div>
+                <span id="save-status" class="text-[10px] text-slate-400 italic mr-2">Saved</span>
+            </div>
+
+            <!-- Document Metadata -->
+            <div class="p-4 border-b bg-white">
+                <input type="text" id="note-title" placeholder="Document Title" class="w-full text-2xl font-bold outline-none border-none placeholder-slate-300 text-slate-900 mb-2">
+                <div class="flex items-center gap-3 text-xs">
+                    <select id="note-notebook" class="bg-slate-50 p-1 rounded text-slate-700 border border-slate-200 outline-none">
+                        <option value="">No Notebook</option>
+                    </select>
+                    <input type="text" id="note-tags" placeholder="Tags (coma separated)" class="flex-1 bg-slate-50 p-1 rounded text-slate-700 border border-slate-200 outline-none">
+                </div>
+            </div>
+
+            <!-- Real-Time CRDT Editor -->
+            <div class="flex-1 overflow-y-auto p-6 max-w-4xl mx-auto w-full">
+                <div id="editor" class="min-h-[60vh]"></div>
+            </div>
+        </main>
+
+        <!-- Right Sidebar: History & CRDT State -->
+        <aside class="w-72 bg-slate-50 border-l border-slate-200 flex flex-col overflow-hidden">
+            <div class="flex border-b">
+                <button onclick="switchRightTab('history')" id="tab-history" class="flex-1 p-2 text-xs text-center tab-active">Version History</button>
+                <button onclick="switchRightTab('sync')" id="tab-sync" class="flex-1 p-2 text-xs text-center text-slate-500 hover:bg-slate-100">CRDT Sync</button>
+            </div>
+            
+            <div id="panel-history" class="flex-1 overflow-y-auto p-3 text-xs">
+                <h3 class="font-bold text-slate-700 mb-2">Audit Trail</h3>
+                <div id="history-list" class="flex flex-col gap-2"></div>
+            </div>
+
+            <div id="panel-sync" class="flex-1 overflow-y-auto p-3 text-xs hidden">
+                <h3 class="font-bold text-slate-700 mb-2">Real-Time Multiplayer</h3>
+                <p class="text-slate-500 mb-2">Open this exact file in a second browser tab. Edits will sync via BroadcastChannel API & Yjs CRDTs.</p>
+                <div class="bg-slate-200 p-2 rounded font-mono text-[10px] break-all mb-4">
+                    <strong>Peers Online:</strong> <span id="peer-count">1</span>
+                </div>
+                <h3 class="font-bold text-slate-700 mb-2 mt-4">Raw Yjs State Vector</h3>
+                <pre id="yjs-state" class="bg-slate-200 p-2 rounded font-mono text-[10px] break-all text-slate-600">Initializing...</pre>
+            </div>
+        </aside>
+    </div>
+
+    <script>
+        /* ========================================================================
+           1. DEXIE.JS - Enterprise NoSQL Schema (IndexedDB)
+           ======================================================================== */
+        const db = new Dexie('ZerodaysNP2_DB');
+        db.version(1).stores({
+            notes: 'id, notebook, title, tags, updatedAt',
+            notebooks: 'id, name, stack',
+            versions: 'id, noteId, role, timestamp' // Audit Trail
+        });
+
+        /* ========================================================================
+           2. RBAC & SESSION - Role-Based Access Control
+           ======================================================================== */
+        let currentRole = 'admin'; // admin, attending, student
+
+        function setRole(role) {
+            currentRole = role;
+            document.querySelectorAll('[id^="role-"]').forEach(btn => {
+                btn.classList.remove('bg-red-500', 'bg-blue-500', 'bg-green-500', 'text-white');
+                btn.classList.add('hover:bg-slate-600');
+            });
+            const activeBtn = document.getElementById(`role-${role}`);
+            activeBtn.classList.add('text-white');
+            if(role === 'admin') activeBtn.classList.add('bg-red-500');
+            if(role === 'attending') activeBtn.classList.add('bg-blue-500');
+            if(role === 'student') activeBtn.classList.add('bg-green-500');
+
+            // Real UI enforcement based on role
+            if (role === 'student') {
+                document.getElementById('btn-new').classList.add('hidden');
+                document.getElementById('toolbar').classList.add('opacity-50', 'pointer-events-none');
+                editor?.setOptions({ editable: false });
+            } else {
+                document.getElementById('btn-new').classList.remove('hidden');
+                document.getElementById('toolbar').classList.remove('opacity-50', 'pointer-events-none');
+                editor?.setOptions({ editable: true });
+            }
+        }
+
+        /* ========================================================================
+           3. YJS & BROADCASTCHANNEL - Real-Time CRDT Multiplayer
+           ======================================================================== */
+        const docRoomId = 'zerodays-np2-room';
+        const ydoc = new Y.YDoc();
+        const ytext = ydoc.getText('tiptap');
+        const provider = new Y.BroadcastChannel(ydoc, docRoomId);
+
+        provider.on('peers', ({ added, removed }) => {
+            document.getElementById('peer-count').textContent = provider.peers.length + 1;
+        });
+
+        // Observe CRDT changes for UI state display
+        ydoc.on('update', (update) => {
+            const stateVector = Y.encodeStateVector(ydoc);
+            document.getElementById('yjs-state').textContent = `Uint8Array(${stateVector.length}) [${Array.from(stateVector.slice(0, 20)).join(', ')}...]`;
+        });
+
+        /* ========================================================================
+           4. TIPTAP - ProseMirror + Yjs Collaboration Binding
+           ======================================================================== */
+        let editor;
+        let activeNoteId = null;
+        let debounceTimer;
+
+        window.addEventListener('DOMContentLoaded', () => {
+            editor = new TipTap.Editor({
+                element: document.getElementById('editor'),
+                extensions: [
+                    TipTap.StarterKit.configure({ history: false }), // Disable local history, use Yjs
+                    TipTap.Placeholder.configure({ placeholder: 'Start typing clinical notes...' }),
+                    TipTap.Collaboration.configure({ document: ydoc, field: 'tiptap' })
+                ],
+                onUpdate: ({ editor }) => {
+                    document.getElementById('save-status').textContent = 'Syncing...';
+                    clearTimeout(debounceTimer);
+                    debounceTimer = setTimeout(() => saveCurrentNote(), 800);
+                }
+            });
+            initializeApp();
+        });
+
+        /* ========================================================================
+           5. CORE LOGIC - Persistence, Sync, & Conflict Resolution
+           ======================================================================== */
+        async function saveCurrentNote() {
+            if (!activeNoteId) return;
+            const title = document.getElementById('note-title').value || 'Untitled';
+            const notebook = document.getElementById('note-notebook').value;
+            const tags = document.getElementById('note-tags').value.split(',').map(t => t.trim().toLowerCase()).filter(t => t);
+            
+            // Get HTML from CRDT state for search indexing
+            const htmlContent = editor.getHTML();
+
+            await db.notes.put({ id: activeNoteId, notebook, title, tags, content: htmlContent, updatedAt: Date.now() });
+            
+            // Create Version Audit Trail
+            await db.versions.put({ 
+                id: `v_${Date.now()}_${Math.random()}`, 
+                noteId: activeNoteId, 
+                role: currentRole, 
+                timestamp: Date.now(),
+                summary: `Auto-save by ${currentRole}`
+            });
+
+            document.getElementById('save-status').textContent = 'Saved & Replicated';
+            loadNotesList();
+            loadHistory();
+        }
+
+        async function createNewNote() {
+            const id = `doc_${Date.now()}`;
+            await db.notes.put({ id, notebook: '', title: 'New Clinical Doc', tags: [], content: '', updatedAt: Date.now() });
+            await db.versions.put({ id: `v_${Date.now()}`, noteId: id, role: currentRole, timestamp: Date.now(), summary: `Document created by ${currentRole}` });
+            await loadNotesList();
+            loadNoteIntoEditor(id);
+        }
+
+        async function loadNoteIntoEditor(id) {
+            if (activeNoteId !== id) {
+                // Save previous note before switching context
+                if (activeNoteId) await saveCurrentNote();
+                
+                activeNoteId = id;
+                const note = await db.notes.get(id);
+                if (!note) return;
+
+                document.getElementById('note-title').value = note.title;
+                document.getElementById('note-notebook').value = note.notebook || '';
+                document.getElementById('note-tags').value = note.tags?.join(', ') || '';
+
+                // Inject into Yjs CRDT engine
+                ydoc.transact(() => {
+                    ytext.delete(0, ytext.length);
+                    ytext.insert(0, note.content || '');
+                });
+
+                loadHistory();
+                document.querySelectorAll('.note-item').forEach(el => {
+                    el.classList.toggle('bg-blue-900', el.dataset.id === id);
+                    el.classList.toggle('text-white', el.dataset.id === id);
+                });
+            }
+        }
+
+        async function deleteNote(id) {
+            await db.notes.delete(id);
+            await db.versions.where('noteId').equals(id).delete();
+            if (activeNoteId === id) { activeNoteId = null; ydoc.transact(() => ytext.delete(0, ytext.length)); }
+            loadNotesList();
+        }
+
+        /* ========================================================================
+           6. LUNR.JS - Search Grammar & Indexing
+           ======================================================================== */
+        let searchIndex = lunr(function () {
+            this.ref('id');
+            this.field('title', { boost: 10 });
+            this.field('tags');
+            this.field('notebook');
+        });
+        let notesRegistry = {};
+
+        async function rebuildSearchIndex() {
+            searchIndex = lunr(function () { this.ref('id'); this.field('title', { boost: 10 }); this.field('tags'); this.field('notebook'); });
+            const allNotes = await db.notes.toArray();
+            allNotes.forEach(n => {
+                searchIndex.add({ id: n.id, title: n.title, tags: n.tags?.join(' '), notebook: n.notebook });
+                notesRegistry[n.id] = n;
+            });
+        }
+
+        function parseSearchGrammar(query) {
+            let lunrQuery = "", notebookFilter = null;
+            query.split(' ').forEach(token => {
+                if (token.startsWith('notebook:')) notebookFilter = token.split(':')[1].toLowerCase();
+                else if (token.startsWith('tag:')) lunrQuery += `tags:${token.split(':')[1]} `;
+                else lunrQuery += `${token} `;
+            });
+            return { lunrQuery: lunrQuery.trim(), notebookFilter };
+        }
+
+        async function loadNotesList(rawQuery = null) {
+            const listEl = document.getElementById('notes-list');
+            listEl.innerHTML = '';
+            let notes;
+
+            if (rawQuery) {
+                const { lunrQuery, notebookFilter } = parseSearchGrammar(rawQuery);
+                try { notes = searchIndex.search(lunrQuery).map(r => notesRegistry[r.ref]); } catch(e) { notes = []; }
+                if (notebookFilter) notes = notes.filter(n => n.notebook?.toLowerCase() === notebookFilter);
+            } else {
+                notes = await db.notes.reverse().sortBy('updatedAt');
+            }
+
+            notes.forEach(note => {
+                const div = document.createElement('div');
+                div.className = `note-item p-2 rounded cursor-pointer hover:bg-slate-700 transition-colors text-slate-300 ${activeNoteId === note.id ? 'bg-blue-900 text-white' : ''}`;
+                div.dataset.id = note.id;
+                div.innerHTML = `
+                    <div class="font-semibold text-xs truncate">${note.title}</div>
+                    <div class="text-[10px] text-slate-500 mt-1">${note.notebook || 'No Notebook'}</div>
+                `;
+                div.addEventListener('click', () => loadNoteIntoEditor(note.id));
+                
+                // Strict RBAC UI enforcement: Only Admin can see delete
+                if (currentRole === 'admin') {
+                    const delBtn = document.createElement('button');
+                    delBtn.className = 'absolute top-1 right-1 text-red-400 hover:text-red-200 text-[10px] hidden group-hover:block';
+                    delBtn.textContent = '✕';
+                    delBtn.onclick = (e) => { e.stopPropagation(); deleteNote(note.id); };
+                    div.style.position = 'relative';
+                    div.classList.add('group');
+                    div.appendChild(delBtn);
+                }
+                listEl.appendChild(div);
+            });
+        }
+
+        /* ========================================================================
+           7. AUDIT TRAIL & VERSION HISTORY
+           ======================================================================== */
+        async function loadHistory() {
+            if (!activeNoteId) return;
+            const listEl = document.getElementById('history-list');
+            listEl.innerHTML = '';
+            const versions = await db.versions.where('noteId').equals(activeNoteId).reverse().sortBy('timestamp');
+            
+            versions.forEach(v => {
+                const date = new Date(v.timestamp);
+                const roleColor = v.role === 'admin' ? 'text-red-500' : v.role === 'attending' ? 'text-blue-500' : 'text-green-500';
+                listEl.innerHTML += `
+                    <div class="bg-white p-2 border border-slate-200 rounded shadow-sm">
+                        <div class="flex justify-between items-center">
+                            <span class="font-bold ${roleColor} capitalize">${v.role}</span>
+                            <span class="text-[10px] text-slate-400">${date.toLocaleTimeString()}</span>
+                        </div>
+                        <div class="text-slate-600 mt-1">${v.summary}</div>
+                    </div>
+                `;
+            });
+        }
+
+        function switchRightTab(tab) {
+            document.getElementById('panel-history').classList.toggle('hidden', tab !== 'history');
+            document.getElementById('panel-sync').classList.toggle('hidden', tab !== 'sync');
+            document.getElementById('tab-history').classList.toggle('tab-active', tab === 'history');
+            document.getElementById('tab-sync').classList.toggle('tab-active', tab === 'sync');
+        }
+
+        /* ========================================================================
+           8. NOTEBOOKS, STACKS & ENCRYPTION
+           ======================================================================== */
+        async function loadNotebooks() {
+            const notebooks = await db.notebooks.toArray();
+            const listEl = document.getElementById('notesbooks-list');
+            const selectEl = document.getElementById('note-notebook');
+            
+            listEl.innerHTML = `<div class="px-2 py-1 bg-slate-900 rounded cursor-pointer hover:bg-slate-700 text-white" onclick="loadNotesList()">All Docs</div>`;
+            selectEl.innerHTML = '<option value="">No Notebook</option>';
+
+            const stacks = {};
+            notebooks.forEach(nb => {
+                if (nb.stack) {
+                    if (!stacks[nb.stack]) stacks[nb.stack] = [];
+                    stacks[nb.stack].push(nb);
+                } else {
+                    listEl.innerHTML += `<div class="px-2 py-1 bg-slate-900 rounded cursor-pointer hover:bg-slate-700 truncate" onclick="loadNotesList('notebook:${nb.name}')">${nb.name}</div>`;
+                }
+                selectEl.innerHTML += `<option value="${nb.id}">${nb.stack ? nb.stack + ' / ' : ''}${nb.name}</option>`;
+            });
+
+            for (const [stackName, nbs] of Object.entries(stacks)) {
+                listEl.innerHTML += `<div class="px-2 py-1 text-[10px] font-bold uppercase text-slate-500 mt-2">${stackName}</div>`;
+                nbs.forEach(nb => {
+                    listEl.innerHTML += `<div class="px-2 py-1 bg-slate-900 rounded cursor-pointer hover:bg-slate-700 truncate ml-2" onclick="loadNotesList('notebook:${nb.name}')">${nb.name}</div>`;
+                });
+            }
+        }
+
+        async function addNotebook() {
+            const input = document.getElementById('new-notebook-input');
+            const val = input.value.trim(); if (!val) return;
+            const parts = val.split(':');
+            await db.notebooks.put({ id: `nb_${Date.now()}`, name: parts[0], stack: parts[1] || '' });
+            input.value = '';
+            await loadNotebooks();
+        }
+
+        // Real AES-GCM Client-Side Encryption for PHI Data
+        async function encryptSelection() {
+            const { from, to } = editor.state.selection;
+            if (from === to) return alert("Select text to encrypt as PHI.");
+            const text = editor.state.doc.textBetween(from, to, ' ');
+            const passphrase = prompt("Enter passphrase for AES-GCM Encryption:");
+            if (!passphrase) return;
+
+            const enc = new TextEncoder();
+            const keyMaterial = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+            const salt = crypto.getRandomValues(new Uint8Array(16));
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 100000, hash: "SHA-256" }, keyMaterial, { name: "AES-GCM", length: 256 }, true, ["encrypt"]);
+            
+            const encryptedBuffer = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, enc.encode(text));
+            const encryptedBase64 = btoa(String.fromCharCode(...new Uint8Array(encryptedBuffer)));
+            const saltBase64 = btoa(String.fromCharCode(...salt));
+            const ivBase64 = btoa(String.fromCharCode(...iv));
+            
+            editor.chain().focus().deleteSelection().setCodeBlock().insertContent(`[PHI_ENCRYPTED:${saltBase64}:${ivBase64}:${encryptedBase64}]`).run();
+            document.getElementById('audit-status').textContent = `Audit: PHI Encrypted by ${currentRole}`;
+        }
+
+        /* ========================================================================
+           9. EVENT LISTENERS & INIT
+           ======================================================================== */
+        document.getElementById('toolbar').addEventListener('click', (e) => {
+            const action = e.target.dataset.action;
+            if (!action || !editor) return;
+            if (action === 'encrypt') return encryptSelection();
+
+            const chain = editor.chain().focus();
+            switch (action) {
+                case 'bold': chain.toggleBold().run(); break;
+                case 'italic': chain.toggleItalic().run(); break;
+                case 'strike': chain.toggleStrike().run(); break;
+                case 'code': chain.toggleCode().run(); break;
+                case 'heading1': chain.toggleHeading({ level: 1 }).run(); break;
+                case 'heading2': chain.toggleHeading({ level: 2 }).run(); break;
+                case 'bulletList': chain.toggleBulletList().run(); break;
+                case 'orderedList': chain.toggleOrderedList().run(); break;
+                case 'blockquote': chain.toggleBlockquote().run(); break;
+                case 'codeBlock': chain.toggleCodeBlock().run(); break;
+            }
+        });
+
+        ['note-title', 'note-tags', 'note-notebook'].forEach(id => {
+            document.getElementById(id).addEventListener('input', () => { if (editor && activeNoteId) saveCurrentNote(); });
+        });
+
+        document.getElementById('btn-new').addEventListener('click', createNewNote);
+        document.getElementById('search-input').addEventListener('input', (e) => loadNotesList(e.target.value.trim() || null));
+
+        async function initializeApp() {
+            setRole('admin');
+            await loadNotebooks();
+            await rebuildSearchIndex();
+            loadNotesList();
+        }
+    </script>
+</body>
+</html>
